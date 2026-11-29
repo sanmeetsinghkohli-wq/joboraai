@@ -1,3 +1,4 @@
+import { kvGetShared, kvSetShared } from '@/lib/db/kv';
 /**
  * Jobora AI — Multi-Provider Job Aggregation & Normalization Engine
  *
@@ -1022,13 +1023,68 @@ export async function fetchHimalayasJobs(fetchImpl: typeof fetch = fetch): Promi
 }
 
 /**
- * 6. JSearch API Adapter (OpenWeb Ninja / RapidAPI)
- * Aggregates Google for Jobs listings across UAE (Dubai, Abu Dhabi, Sharjah), Saudi Arabia, Qatar, and global markets.
- * Requires server-side JSEARCH_API_KEY.
+ * Searches run against JSearch (Google for Jobs: LinkedIn, Bayt, company sites
+ * and more). They target internships and early-career roles in every field,
+ * which employer boards rarely list. Results are shared for 24 hours so the
+ * free plan's monthly request limit covers the month: 5 searches a day.
+ */
+const JSEARCH_SEARCHES: Array<{ query: string; country: string; types?: string }> = [
+  { query: 'internship in Dubai', country: 'ae', types: 'INTERN' },
+  { query: 'internship in Abu Dhabi', country: 'ae', types: 'INTERN' },
+  { query: 'graduate trainee fresh graduate UAE', country: 'ae' },
+  { query: 'internship in Bengaluru', country: 'in', types: 'INTERN' },
+  { query: 'internship in Mumbai OR Delhi OR Hyderabad OR Pune', country: 'in', types: 'INTERN' },
+];
+const JSEARCH_CACHE_KEY = 'shared:jsearch';
+const JSEARCH_CACHE_MS = 24 * 60 * 60 * 1000;
+
+function mapJSearchItem(item: Record<string, unknown>, idx: number): NormalizedJobRecord {
+  const title = String(item.job_title || '').trim();
+  const company = String(item.employer_name || '').trim();
+  const city = String(item.job_city || '');
+  const country = String(item.job_country || '');
+  const isRemote = Boolean(item.job_is_remote);
+  const workMode: 'Remote' | 'Hybrid' | 'On-site' = isRemote ? 'Remote' : 'On-site';
+  const locMeta = normalizeLocationAndRegion([city, country].filter(Boolean).join(', '), title, workMode);
+  const cleanDesc = stripHtml(String(item.job_description || '')).slice(0, 480);
+  const applyUrl = sanitizeExternalUrl(item.job_apply_link || item.job_google_link);
+  const parsedDate = parseJobTimestamp(item.job_posted_at_datetime_utc);
+  let salaryRange = 'Salary Not Disclosed by Employer';
+  if (item.job_min_salary && item.job_max_salary) {
+    const currency = String(item.job_salary_currency || '');
+    salaryRange = `${currency} ${Number(item.job_min_salary).toLocaleString()} – ${Number(item.job_max_salary).toLocaleString()}`.trim();
+  }
+  return {
+    id: `jsearch-${item.job_id || idx}`,
+    title,
+    company,
+    companyLogo: typeof item.employer_logo === 'string' ? item.employer_logo : null,
+    location: locMeta.location,
+    city: locMeta.city,
+    country: locMeta.country,
+    regionTag: locMeta.regionTag,
+    workMode,
+    employmentType: inferEmploymentType(title, normalizeEmploymentType(item.job_employment_type)),
+    salaryRange,
+    description: cleanDesc ? `${cleanDesc}...` : `${title} at ${company} (${locMeta.location}).`,
+    // Only what the listing itself says; nothing is filled in.
+    responsibilities: [],
+    skills: extractSkillsFromText(title, cleanDesc, Array.isArray(item.job_required_skills) ? (item.job_required_skills as string[]) : []),
+    postedAt: formatRelativeDate(item.job_posted_at_datetime_utc),
+    postedTimestamp: parsedDate?.getTime(),
+    sourceUrl: applyUrl,
+    applicationUrl: applyUrl,
+    source: `JSearch (${String(item.job_publisher || 'Google for Jobs')})`,
+  } as NormalizedJobRecord;
+}
+
+/**
+ * 6. JSearch API Adapter (RapidAPI or OpenWeb Ninja).
+ * Requires server-side JSEARCH_API_KEY (and JSEARCH_API_HOST for OpenWeb Ninja).
  */
 export async function fetchJSearchJobs(
-  query: string,
-  locationFilter: string,
+  _query: string,
+  _locationFilter: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<AdapterResult> {
   const apiKey = process.env.JSEARCH_API_KEY || process.env.RAPIDAPI_KEY || '';
@@ -1037,7 +1093,7 @@ export async function fetchJSearchJobs(
 
   const baseHealth: ProviderHealthDetail = {
     id: 'jsearch',
-    name: 'JSearch UAE/GCC Aggregator (RapidAPI)',
+    name: 'JSearch: internships and graduate roles (Google for Jobs)',
     status: apiKey ? 'degraded' : 'unconfigured',
     latencyMs: null,
     jobsReturned: 0,
@@ -1045,159 +1101,73 @@ export async function fetchJSearchJobs(
     requiresCredentials: true,
     configured: Boolean(apiKey),
     gccCoverage: 'Native UAE/GCC',
-    note: apiKey
-      ? undefined
-      : 'Set JSEARCH_API_KEY in server environment to enable live Google-for-Jobs UAE/GCC indexing.',
+    note: apiKey ? undefined : 'Set JSEARCH_API_KEY in the server environment to add internships from Google for Jobs.',
   };
+  if (!apiKey) return { jobs: [], health: baseHealth };
 
-  if (!apiKey) {
-    return { jobs: [], health: baseHealth };
-  }
-
-  try {
-    const searchQuery =
-      query || locationFilter
-        ? `${query || 'Software Engineer'} in ${locationFilter || 'Dubai, United Arab Emirates'}`
-        : 'Software Engineer in Dubai, United Arab Emirates';
-
-    const params = new URLSearchParams({
-      query: searchQuery,
-      page: '1',
-      num_pages: '1',
-    });
-
-    const locLower = (locationFilter || '').toLowerCase();
-    if (locLower.includes('saudi') || locLower.includes('riyadh')) {
-      params.set('country', 'sa');
-    } else if (locLower.includes('qatar') || locLower.includes('doha')) {
-      params.set('country', 'qa');
-    } else if (
-      !locLower ||
-      locLower.includes('dubai') ||
-      locLower.includes('abu dhabi') ||
-      locLower.includes('sharjah') ||
-      locLower.includes('uae')
-    ) {
-      params.set('country', 'ae');
-    }
-
-    const endpoint = apiHost.includes('openwebninja.com')
-      ? `https://${apiHost}/v1/search?${params.toString()}`
-      : `https://${apiHost}/search?${params.toString()}`;
-
-    const headers: Record<string, string> = apiHost.includes('openwebninja.com')
-      ? { 'x-api-key': apiKey }
-      : {
-          'X-RapidAPI-Key': apiKey,
-          'X-RapidAPI-Host': apiHost,
-        };
-
-    const res = await fetchWithTimeout(endpoint, { timeoutMs: 4500, headers }, fetchImpl);
-    const latencyMs = Date.now() - start;
-
-    if (res.status === 429) {
-      return {
-        jobs: [],
-        health: {
-          ...baseHealth,
-          status: 'rate_limited',
-          latencyMs,
-          note: 'JSearch quota or rate limit reached (HTTP 429)',
-        },
-      };
-    }
-    if (!res.ok) {
-      return {
-        jobs: [],
-        health: {
-          ...baseHealth,
-          status: 'degraded',
-          latencyMs,
-          note: `JSearch responded with HTTP ${res.status}`,
-        },
-      };
-    }
-
-    const payload = await res.json();
-    const rawList = Array.isArray(payload?.data) ? payload.data.slice(0, 10) : [];
-
-    const jobs: NormalizedJobRecord[] = rawList
-      .map((item: Record<string, unknown>, idx: number): NormalizedJobRecord => {
-        const title = String(item.job_title || '').trim();
-        const company = String(item.employer_name || '').trim();
-        const city = String(item.job_city || '');
-        const country = String(item.job_country || 'AE');
-        const rawLoc = [city, country].filter(Boolean).join(', ') || 'Dubai, UAE';
-        const isRemote = Boolean(item.job_is_remote);
-        const workMode: 'Remote' | 'Hybrid' | 'On-site' = isRemote ? 'Remote' : 'On-site';
-        const locMeta = normalizeLocationAndRegion(rawLoc, title, workMode);
-        const cleanDesc = stripHtml(String(item.job_description || '')).slice(0, 480);
-        const applyUrl = sanitizeExternalUrl(item.job_apply_link || item.job_google_link);
-        const parsedDate = parseJobTimestamp(item.job_posted_at_datetime_utc);
-
-        let salaryRange = 'Salary Not Disclosed by Employer';
-        if (item.job_min_salary && item.job_max_salary) {
-          const currency = String(item.job_salary_currency || 'AED');
-          salaryRange = `${currency} ${Number(item.job_min_salary).toLocaleString()} – ${Number(
-            item.job_max_salary
-          ).toLocaleString()}`;
-        }
-
-        const publisher = String(item.job_publisher || 'JSearch');
-
-        return {
-          id: `jsearch-${item.job_id || idx}`,
-          title,
-          company,
-          companyLogo: typeof item.employer_logo === 'string' ? item.employer_logo : null,
-          location: locMeta.location,
-          city: locMeta.city,
-          country: locMeta.country,
-          regionTag: locMeta.regionTag,
-          workMode,
-          employmentType: normalizeEmploymentType(item.job_employment_type),
-          salaryRange,
-          description: cleanDesc ? `${cleanDesc}...` : `${title} at ${company} (${locMeta.location}).`,
-          responsibilities: [
-            `Execute key deliverables for ${title} at ${company} in ${locMeta.location}.`,
-            'Collaborate with regional stakeholders to deliver measurable business impact.',
-          ],
-          skills: extractSkillsFromText(
-            title,
-            cleanDesc,
-            Array.isArray(item.job_required_skills) ? (item.job_required_skills as string[]) : []
-          ),
-          postedAt: formatRelativeDate(item.job_posted_at_datetime_utc),
-          postedTimestamp: parsedDate?.getTime(),
-          sourceUrl: applyUrl,
-          applicationUrl: applyUrl,
-          source: `JSearch (${publisher})`,
-          recruiterName: `${company} Recruitment`,
-        };
-      })
-      .filter((j: NormalizedJobRecord) => !isJobExpiredOrMalformed(j));
-
+  // Shared 24-hour cache: every instance reuses one day's searches.
+  const cached = await kvGetShared<{ jobs: NormalizedJobRecord[] }>(JSEARCH_CACHE_KEY).catch(() => null);
+  if (cached && Date.now() - new Date(cached.updatedAt).getTime() < JSEARCH_CACHE_MS && cached.value.jobs?.length) {
     return {
-      jobs,
+      jobs: cached.value.jobs,
       health: {
         ...baseHealth,
         status: 'ok',
-        latencyMs,
-        jobsReturned: jobs.length,
-        lastSyncedAt: new Date().toISOString(),
-      },
-    };
-  } catch (err) {
-    return {
-      jobs: [],
-      health: {
-        ...baseHealth,
-        status: 'degraded',
         latencyMs: Date.now() - start,
-        note: err instanceof Error ? err.message : 'JSearch request error',
+        jobsReturned: cached.value.jobs.length,
+        lastSyncedAt: cached.updatedAt,
+        note: 'Cached for 24 hours to stay within the plan limit',
       },
     };
   }
+
+  const openWeb = apiHost.includes('openwebninja.com');
+  const headers: Record<string, string> = openWeb
+    ? { 'x-api-key': apiKey }
+    : { 'X-RapidAPI-Key': apiKey, 'X-RapidAPI-Host': apiHost };
+  let rateLimited = false;
+  let lastError = '';
+  const settled = await Promise.allSettled(
+    JSEARCH_SEARCHES.map(async (s) => {
+      const params = new URLSearchParams({ query: s.query, page: '1', num_pages: '1', country: s.country, date_posted: 'month' });
+      if (s.types) params.set('employment_types', s.types);
+      const endpoint = openWeb ? `https://${apiHost}/v1/search?${params}` : `https://${apiHost}/search?${params}`;
+      const res = await fetchWithTimeout(endpoint, { timeoutMs: 12000, headers }, fetchImpl);
+      if (res.status === 429) rateLimited = true;
+      if (!res.ok) {
+        lastError = `HTTP ${res.status}`;
+        return [];
+      }
+      const payload = await res.json();
+      return (Array.isArray(payload?.data) ? payload.data : []) as Record<string, unknown>[];
+    })
+  );
+  const seen = new Set<string>();
+  const jobs = settled
+    .flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
+    .map((item, idx) => mapJSearchItem(item, idx))
+    .filter((j) => {
+      if (!j.title || !j.company || seen.has(j.id)) return false;
+      seen.add(j.id);
+      return !isJobExpiredOrMalformed(j);
+    });
+
+  if (jobs.length) kvSetShared(JSEARCH_CACHE_KEY, { jobs });
+  return {
+    jobs,
+    health: {
+      ...baseHealth,
+      status: jobs.length ? 'ok' : rateLimited ? 'rate_limited' : 'degraded',
+      latencyMs: Date.now() - start,
+      jobsReturned: jobs.length,
+      lastSyncedAt: jobs.length ? new Date().toISOString() : null,
+      note: jobs.length
+        ? undefined
+        : rateLimited
+          ? 'JSearch monthly limit reached (HTTP 429)'
+          : `JSearch returned no jobs${lastError ? ` (${lastError})` : ''}`,
+    },
+  };
 }
 
 /**

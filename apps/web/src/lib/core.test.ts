@@ -306,3 +306,50 @@ describe('AI fallback', () => {
     }
   });
 });
+
+import { fetchJSearchJobs } from '@/app/api/jobs/_providers';
+
+describe('JSearch internships', () => {
+  it('runs the internship searches and keeps only what the listing says', async () => {
+    const urls: string[] = [];
+    const fake = vi.fn(async (url: string) => {
+      urls.push(url);
+      const data = url.includes('Bengaluru')
+        ? [{ job_id: 'b1', job_title: 'Marketing Intern', employer_name: 'Acme India', job_city: 'Bengaluru', job_country: 'IN', job_employment_type: 'INTERN', job_apply_link: 'https://example.com/b1', job_description: 'Support campaigns.' }]
+        : url.includes('Dubai')
+          ? [{ job_id: 'd1', job_title: 'Finance Intern', employer_name: 'Acme Dubai', job_city: 'Dubai', job_country: 'AE', job_employment_type: 'INTERN', job_apply_link: 'https://example.com/d1', job_description: 'Help the finance team.' }]
+          : [];
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    });
+    vi.stubEnv('JSEARCH_API_KEY', 'test-key');
+    try {
+      const out = await fetchJSearchJobs('', '', fake as unknown as typeof fetch);
+      expect(urls).toHaveLength(5);
+      expect(urls.every((u) => u.includes('date_posted=month'))).toBe(true);
+      expect(out.jobs.map((j) => [j.title, j.regionTag, j.employmentType])).toEqual([
+        ['Finance Intern', 'UAE', 'Internship'],
+        ['Marketing Intern', 'India', 'Internship'],
+      ]);
+      expect(out.jobs.every((j) => j.responsibilities.length === 0)).toBe(true);
+      expect(out.health.status).toBe('ok');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reports when the monthly limit is used up', async () => {
+    vi.stubEnv('JSEARCH_API_KEY', 'test-key');
+    try {
+      const out = await fetchJSearchJobs('', '', (async () => new Response('{}', { status: 429 })) as unknown as typeof fetch);
+      expect(out.jobs).toEqual([]);
+      expect(out.health.status).toBe('rate_limited');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('is off without a key', async () => {
+    const out = await fetchJSearchJobs('', '');
+    expect(out.health.status).toBe('unconfigured');
+  });
+});

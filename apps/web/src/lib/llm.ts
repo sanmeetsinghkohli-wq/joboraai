@@ -20,8 +20,29 @@ export interface LlmResult {
 }
 
 const GROQ_MODEL = 'openai/gpt-oss-120b';
-// gemini-2.5-flash is closed to new API keys; Google points new keys to 3.8 Flash.
-const GEMINI_MODEL = 'gemini-3.8-flash';
+
+/**
+ * Gemini models tried in order. Any one can be "experiencing high demand"
+ * (503) at a given moment, so the backup moves to the next one instead of
+ * failing. 2.5 models are closed to new API keys. Override with GEMINI_MODELS
+ * (comma separated) without a code change.
+ */
+const GEMINI_MODELS = (process.env.GEMINI_MODELS || 'gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash')
+  .split(',')
+  .map((m) => m.trim())
+  .filter(Boolean);
+
+/** Statuses worth trying the next model for: missing model, rate limit, overload. */
+const RETRYABLE = new Set([404, 408, 429, 500, 502, 503, 504]);
+
+class GeminiError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean
+  ) {
+    super(message);
+  }
+}
 
 async function viaGroq(req: LlmRequest, key: string): Promise<LlmResult> {
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -48,26 +69,51 @@ async function viaGroq(req: LlmRequest, key: string): Promise<LlmResult> {
   return { text, provider: 'groq', model: GROQ_MODEL };
 }
 
-async function viaGemini(req: LlmRequest, key: string): Promise<LlmResult> {
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
-    method: 'POST',
-    headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(req.timeoutMs ?? 50000),
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: req.system }] },
-      contents: [{ role: 'user', parts: [{ text: req.user }] }],
-      generationConfig: {
-        temperature: req.temperature ?? 0.3,
-        maxOutputTokens: req.maxTokens,
-        ...(req.json ? { responseMimeType: 'application/json' } : {}),
-      },
-    }),
-  });
-  if (!res.ok) throw new Error(`Gemini ${res.status}`);
+async function viaGeminiModel(req: LlmRequest, key: string, model: string, timeoutMs: number): Promise<LlmResult> {
+  let res: Response;
+  try {
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: req.system }] },
+        contents: [{ role: 'user', parts: [{ text: req.user }] }],
+        generationConfig: {
+          temperature: req.temperature ?? 0.3,
+          maxOutputTokens: req.maxTokens,
+          ...(req.json ? { responseMimeType: 'application/json' } : {}),
+          // 3.5 Flash otherwise spends the output budget on hidden reasoning
+          // and returns a cut-off answer. Lite models do not reason.
+          ...(model === 'gemini-3.5-flash' ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        },
+      }),
+    });
+  } catch (e) {
+    throw new GeminiError(`Gemini ${model} ${(e as Error).name}`, true);
+  }
+  if (!res.ok) throw new GeminiError(`Gemini ${model} ${res.status}`, RETRYABLE.has(res.status));
   const data = await res.json();
   const text = String(data.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || '').join('') || '').trim();
-  if (!text) throw new Error('Gemini returned no text');
-  return { text, provider: 'gemini', model: GEMINI_MODEL };
+  if (!text) throw new GeminiError(`Gemini ${model} returned no text`, true);
+  return { text, provider: 'gemini', model };
+}
+
+/** Tries each Gemini model in turn until one answers, within one overall time budget. */
+async function viaGemini(req: LlmRequest, key: string): Promise<LlmResult> {
+  const deadline = Date.now() + (req.timeoutMs ?? 50000);
+  let last: unknown = new Error('No Gemini model is configured');
+  for (const model of GEMINI_MODELS) {
+    const left = deadline - Date.now();
+    if (left < 3000) break;
+    try {
+      return await viaGeminiModel(req, key, model, Math.min(left, 25000));
+    } catch (e) {
+      last = e;
+      if (e instanceof GeminiError && !e.retryable) break; // a bad request will fail on every model
+    }
+  }
+  throw last;
 }
 
 export function llmConfigured(): boolean {

@@ -264,3 +264,45 @@ describe('ATS scoring of uploads (career-ops auditAts)', { timeout: 30_000 }, ()
     expect(auditAts(two.html).issues.map((i: { id: string }) => i.id)).toContain('multi-column');
   });
 });
+
+import { vi } from 'vitest';
+import { generate } from './llm';
+
+describe('AI fallback', () => {
+  it('falls back from Groq to the next Gemini model that is not overloaded', async () => {
+    const calls: string[] = [];
+    const fake = vi.fn(async (url: string) => {
+      calls.push(url);
+      if (url.includes('groq')) return new Response('busy', { status: 429 });
+      if (url.includes('gemini-3.5-flash:')) return new Response(JSON.stringify({ error: { code: 503 } }), { status: 503 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Backup answer' }] } }] }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fake);
+    vi.stubEnv('GROQ_API_KEY', 'test-groq');
+    vi.stubEnv('GEMINI_API_KEY', 'test-gemini');
+    try {
+      const out = await generate({ system: 's', user: 'u', maxTokens: 50 });
+      expect(out).toEqual({ text: 'Backup answer', provider: 'gemini', model: 'gemini-3.5-flash-lite' });
+      expect(calls.filter((u) => u.includes('gemini'))).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('stops on a bad request instead of trying every model', async () => {
+    const fake = vi.fn(async (url: string) =>
+      url.includes('groq') ? new Response('x', { status: 500 }) : new Response('{}', { status: 400 })
+    );
+    vi.stubGlobal('fetch', fake);
+    vi.stubEnv('GROQ_API_KEY', 'test-groq');
+    vi.stubEnv('GEMINI_API_KEY', 'test-gemini');
+    try {
+      await expect(generate({ system: 's', user: 'u', maxTokens: 50 })).rejects.toThrow(/400/);
+      expect(fake.mock.calls.filter(([u]) => String(u).includes('gemini'))).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+});

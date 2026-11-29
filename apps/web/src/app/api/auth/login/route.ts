@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getCookie, setCookie, verifyToken, comparePassword, generateToken, usersStore, withUserData } from '../_lib';
+import { setCookie, comparePassword, generateToken, usersStore, withUserData } from '../_lib';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,23 +17,13 @@ async function POST_handler(request: NextRequest) {
 
     const normalizedEmail = String(email).toLowerCase().trim();
     await usersStore.load(normalizedEmail);
-    const userData =
+    const found =
       usersStore.get(normalizedEmail) ||
       Array.from(usersStore.values()).find((u) => u.email === normalizedEmail);
+    // A deleted account leaves only a data-free marker and can never sign in.
+    const userData = found && !(found as { deleted?: boolean }).deleted && found.passwordHash ? found : undefined;
 
     if (!userData) {
-      const token = getCookie(request, 'access_token') || getCookie(request, 'session');
-      if (token) {
-        const decoded = verifyToken(token);
-        if (decoded) {
-          return NextResponse.json({
-            success: true,
-            message: 'Already authenticated',
-            user: { id: decoded.sub, firstName: decoded.firstName, email: decoded.email },
-            token,
-          });
-        }
-      }
       return NextResponse.json(
         { success: false, error: 'Invalid email or password' },
         { status: 401 }

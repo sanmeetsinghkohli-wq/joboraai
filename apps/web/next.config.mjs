@@ -42,6 +42,14 @@ const nextConfig = {
   },
   async headers() {
     return [{ source: '/(.*)', headers: securityHeaders }];
+  },  // Old marketing URLs point at sections of the landing page. Real HTTP
+  // redirects, so links, previews and search engines follow them.
+  async redirects() {
+    return [
+      { source: '/pricing', destination: '/#pricing', permanent: true },
+      { source: '/features', destination: '/#features', permanent: true },
+      { source: '/how-it-works', destination: '/#how', permanent: true },
+    ];
   },
 };
 

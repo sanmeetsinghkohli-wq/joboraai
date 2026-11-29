@@ -133,7 +133,15 @@ export class PersistentMap<V> extends Map<string, V> {
     const wanted = keys.filter(Boolean);
     if (!kvEnabled || wanted.length === 0) return;
     const rows = await kvFetch(`key=in.(${wanted.map((k) => encodeURIComponent(quote(this.k(k)))).join(',')})`);
-    for (const row of rows) super.set(row.key.slice(this.ns.length + 1), row.value as V);
+    const found = new Set<string>();
+    for (const row of rows) {
+      const key = row.key.slice(this.ns.length + 1);
+      found.add(key);
+      super.set(key, row.value as V);
+    }
+    // A key that is no longer in the database was deleted (possibly by another
+    // instance), so drop any stale cached copy instead of serving it.
+    for (const key of wanted) if (!found.has(key)) super.delete(key);
   }
 
   /** Pull every document in this namespace whose JSON `field` equals `value`. */

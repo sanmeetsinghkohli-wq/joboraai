@@ -87,10 +87,11 @@ async function GET_handler(req: NextRequest) {
 
   // A cold instance first tries the shared snapshot (refreshed by the daily cron and
   // by any full fetch), so most requests never hit the ~40 job boards directly.
-  if (!query && !forceRefresh) {
+  // Keyword searches filter the same snapshot, so they are as fast as browsing.
+  if (!forceRefresh) {
     const snap = await kvGetShared<{ jobs: LiveJobRecord[]; providerDetails: ProviderHealthDetail[]; providerStatus: Record<string, 'ok' | 'degraded'> }>(SNAPSHOT_KEY).catch(() => null);
     if (snap && Date.now() - new Date(snap.updatedAt).getTime() < SNAPSHOT_MAX_AGE_MS && snap.value.jobs?.length) {
-      const filtered = snap.value.jobs.filter((job) => matchesLocationFilter(job, locationFilter));
+      const filtered = snap.value.jobs.filter((job) => matchesQuery(job, query) && matchesLocationFilter(job, locationFilter));
       jobsCacheStore.set(cacheKey, {
         timestamp: Date.now(),
         jobs: filtered,

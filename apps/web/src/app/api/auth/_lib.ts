@@ -211,7 +211,8 @@ export function verifyToken(token: string) {
       iat: number;
       exp: number;
     };
-    const user = usersStore.get(payload.sub);
+    const user = usersStore.get(payload.sub) as (StoredUser & { deleted?: boolean }) | undefined;
+    if (user?.deleted) return null;
     if (user && (user.tokenVersion ?? 0) !== (payload.ver ?? 0)) return null;
     return payload;
   } catch {

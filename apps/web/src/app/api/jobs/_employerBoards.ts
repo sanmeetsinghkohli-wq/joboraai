@@ -20,7 +20,7 @@ import {
   stripHtml,
 } from './_providers';
 
-type Ats = 'greenhouse' | 'lever' | 'ashby' | 'workable';
+type Ats = 'greenhouse' | 'lever' | 'ashby' | 'workable' | 'smartrecruiters';
 
 interface Board {
   ats: Ats;
@@ -41,6 +41,26 @@ const BOARDS: Board[] = [
   { ats: 'greenhouse', slug: 'hackerrank', company: 'HackerRank' },
   { ats: 'greenhouse', slug: 'druva', company: 'Druva' },
   { ats: 'greenhouse', slug: 'groww', company: 'Groww' },
+  // UAE employers, all fields (checked Nov 2026: each board had open UAE roles).
+  { ats: 'lever', slug: 'aldar', company: 'Aldar' },
+  { ats: 'smartrecruiters', slug: 'deliveryhero', company: 'Delivery Hero (talabat)' },
+  { ats: 'smartrecruiters', slug: 'namshi', company: 'Namshi' },
+  { ats: 'workable', slug: 'tamatem', company: 'Tamatem Games' },
+  { ats: 'greenhouse', slug: 'ebury', company: 'Ebury' },
+  { ats: 'lever', slug: 'crypto', company: 'Crypto.com' },
+  // More India hiring (checked Nov 2026: each board had open India roles).
+  { ats: 'ashby', slug: 'tekion', company: 'Tekion' },
+  { ats: 'greenhouse', slug: 'rubrik', company: 'Rubrik' },
+  { ats: 'greenhouse', slug: 'highradius', company: 'HighRadius' },
+  { ats: 'lever', slug: 'mindtickle', company: 'Mindtickle' },
+  { ats: 'lever', slug: 'fampay', company: 'FamPay' },
+  { ats: 'lever', slug: 'pocketfm', company: 'Pocket FM' },
+  { ats: 'greenhouse', slug: 'observeai', company: 'Observe.AI', ai: true },
+  { ats: 'ashby', slug: 'atlan', company: 'Atlan' },
+  { ats: 'greenhouse', slug: 'twilio', company: 'Twilio' },
+  { ats: 'greenhouse', slug: 'agoda', company: 'Agoda' },
+  { ats: 'greenhouse', slug: 'airbnb', company: 'Airbnb' },
+  { ats: 'greenhouse', slug: 'coinbase', company: 'Coinbase' },
   { ats: 'greenhouse', slug: 'stripe', company: 'Stripe' },
   { ats: 'greenhouse', slug: 'datadog', company: 'Datadog' },
   { ats: 'ashby', slug: 'sarvam', company: 'Sarvam AI', ai: true },
@@ -142,6 +162,25 @@ async function readBoard(board: Board): Promise<RawRole[]> {
       remote: j.telecommuting === true || j.telecommuting === 'true',
     }));
   }
+  if (board.ats === 'smartrecruiters') {
+    const res = await fetchWithTimeout(`https://api.smartrecruiters.com/v1/companies/${board.slug}/postings?limit=100`, { timeoutMs: 9000 });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const COUNTRY: Record<string, string> = { ae: 'United Arab Emirates', sa: 'Saudi Arabia', qa: 'Qatar', kw: 'Kuwait', bh: 'Bahrain', om: 'Oman', eg: 'Egypt', jo: 'Jordan', in: 'India' };
+    return (Array.isArray(data?.content) ? data.content : []).map((j: any) => ({
+      id: String(j.id),
+      title: String(j.name || ''),
+      location:
+        String(j.location?.fullLocation || '') ||
+        [j.location?.city, COUNTRY[String(j.location?.country || '').toLowerCase()] || j.location?.country].filter(Boolean).join(', '),
+      // The list API has no job description; department and type are what it gives.
+      description: [j.department?.label, j.function?.label, j.experienceLevel?.label, j.typeOfEmployment?.label].filter(Boolean).join(' · '),
+      url: `https://jobs.smartrecruiters.com/${board.slug}/${j.id}`,
+      updated: j.releasedDate,
+      type: j.typeOfEmployment?.label,
+      remote: Boolean(j.location?.remote),
+    }));
+  }
   const res = await fetchWithTimeout(`https://api.ashbyhq.com/posting-api/job-board/${board.slug}`, { timeoutMs: 9000 });
   if (!res.ok) return [];
   const data = await res.json();
@@ -202,14 +241,13 @@ export async function fetchEmployerBoardJobs(): Promise<AdapterResult> {
 
   const settled = await Promise.allSettled(
     BOARDS.map(async (board) => {
-      const roles = (await readBoard(board)).filter(
-        (r) =>
-          r.title &&
-          (TARGET_REGION.test(r.location) || r.remote || /\bremote\b/i.test(r.location)) &&
-          (!board.techOnly || TECH_ROLE.test(r.title))
-      );
-      // Internships and AI/ML roles first, then newest, so they survive the per-board cap.
+      // Jobora is for students everywhere, so roles in any country are kept.
+      const roles = (await readBoard(board)).filter((r) => r.title && (!board.techOnly || TECH_ROLE.test(r.title)));
+      // Within the per-board cap, roles in India, the Gulf and MENA come first (so a
+      // global employer's other roles do not crowd them out), then remote roles, then
+      // internships and AI/ML roles.
       const rank = (r: RawRole) =>
+        (TARGET_REGION.test(r.location) ? 0 : r.remote || /\bremote\b/i.test(r.location) ? 4 : 8) +
         (/\b(intern|internship|trainee)\b/i.test(r.title) ? 0 : 2) +
         (/\b(ai|ml|machine learning|llm|data scien|genai|nlp)\b/i.test(r.title) ? 0 : 1);
       return roles

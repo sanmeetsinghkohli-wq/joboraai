@@ -639,9 +639,9 @@ export async function fetchArbeitnowJobs(fetchImpl: typeof fetch = fetch): Promi
  */
 const GCC_GREENHOUSE_BOARDS = [
   { slug: 'careem', company: 'Careem', defaultLocation: 'Dubai, United Arab Emirates', maxRoles: 15 },
-  { slug: 'tamara', company: 'Tamara', defaultLocation: 'Riyadh, Saudi Arabia', maxRoles: 15 },
-  { slug: 'deliveroo', company: 'Deliveroo Middle East', defaultLocation: 'Dubai, United Arab Emirates', maxRoles: 15 },
-  { slug: 'binance', company: 'Binance UAE', defaultLocation: 'Dubai, United Arab Emirates', maxRoles: 15 },
+  { slug: 'tamara', company: 'Tamara', defaultLocation: 'Riyadh, Saudi Arabia', maxRoles: 25 },
+  { slug: 'deliveroo', company: 'Deliveroo Middle East', defaultLocation: 'Dubai, United Arab Emirates', maxRoles: 25 },
+  { slug: 'binance', company: 'Binance UAE', defaultLocation: 'Dubai, United Arab Emirates', maxRoles: 40 },
   { slug: 'cloudflare', company: 'Cloudflare', defaultLocation: 'Dubai, United Arab Emirates', maxRoles: 6 },
   { slug: 'okx', company: 'OKX MENA', defaultLocation: 'Dubai, United Arab Emirates', maxRoles: 6 },
   { slug: 'elastic', company: 'Elastic', defaultLocation: 'Dubai, United Arab Emirates', maxRoles: 5 },

@@ -324,7 +324,7 @@ describe('JSearch internships', () => {
     vi.stubEnv('JSEARCH_API_KEY', 'test-key');
     try {
       const out = await fetchJSearchJobs('', '', fake as unknown as typeof fetch);
-      expect(urls).toHaveLength(5);
+      expect(urls).toHaveLength(6);
       expect(urls.every((u) => u.includes('date_posted=month'))).toBe(true);
       expect(out.jobs.map((j) => [j.title, j.regionTag, j.employmentType])).toEqual([
         ['Finance Intern', 'UAE', 'Internship'],

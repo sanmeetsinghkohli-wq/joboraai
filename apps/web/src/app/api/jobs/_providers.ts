@@ -1024,19 +1024,33 @@ export async function fetchHimalayasJobs(fetchImpl: typeof fetch = fetch): Promi
 
 /**
  * Searches run against JSearch (Google for Jobs: LinkedIn, Bayt, company sites
- * and more). They target internships and early-career roles in every field,
- * which employer boards rarely list. Results are shared for 24 hours so the
- * free plan's monthly request limit covers the month: 5 searches a day.
+ * and more). Every field is covered by rotating through field x place searches:
+ * a few new searches a day (the free plan allows 200 a month), with results kept
+ * for two weeks so the pool of open internships builds up over time.
  */
+const JSEARCH_FIELDS = [
+  'software engineering', 'data science and analytics', 'marketing', 'finance and accounting',
+  'business development and sales', 'human resources', 'graphic design and UI UX', 'operations and supply chain',
+  'civil and mechanical engineering', 'electrical engineering', 'law and legal', 'healthcare and pharmacy',
+  'media and content writing', 'hospitality and tourism', 'architecture and interior design', 'consulting',
+  'banking', 'cybersecurity', 'product management', 'research', 'education', 'customer service', 'real estate', 'event management',
+];
+const JSEARCH_PLACES: Array<{ place: string; country: string }> = [
+  { place: 'Dubai', country: 'ae' },
+  { place: 'Abu Dhabi', country: 'ae' },
+  { place: 'India', country: 'in' },
+];
 const JSEARCH_SEARCHES: Array<{ query: string; country: string; types?: string }> = [
   { query: 'internship in Dubai', country: 'ae', types: 'INTERN' },
-  { query: 'internship in Abu Dhabi', country: 'ae', types: 'INTERN' },
-  { query: 'graduate trainee fresh graduate UAE', country: 'ae' },
   { query: 'internship in Bengaluru', country: 'in', types: 'INTERN' },
-  { query: 'internship in Mumbai OR Delhi OR Hyderabad OR Pune', country: 'in', types: 'INTERN' },
+  ...JSEARCH_FIELDS.flatMap((field) =>
+    JSEARCH_PLACES.map((p) => ({ query: `${field} internship in ${p.place}`, country: p.country, types: 'INTERN' }))
+  ),
 ];
-const JSEARCH_CACHE_KEY = 'shared:jsearch:v2';
-const JSEARCH_CACHE_MS = 24 * 60 * 60 * 1000;
+const JSEARCH_PER_DAY = Math.max(1, Number(process.env.JSEARCH_SEARCHES_PER_DAY) || 6);
+const JSEARCH_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
+const JSEARCH_CACHE_KEY = 'shared:jsearch:v3';
+const JSEARCH_DAY_MS = 20 * 60 * 60 * 1000;
 
 function mapJSearchItem(item: Record<string, unknown>, idx: number): NormalizedJobRecord {
   const title = String(item.job_title || '').trim();
@@ -1108,8 +1122,9 @@ export async function fetchJSearchJobs(
   if (!apiKey) return { jobs: [], health: baseHealth };
 
   // Shared 24-hour cache: every instance reuses one day's searches.
-  const cached = await kvGetShared<{ jobs: NormalizedJobRecord[] }>(JSEARCH_CACHE_KEY).catch(() => null);
-  if (cached && Date.now() - new Date(cached.updatedAt).getTime() < JSEARCH_CACHE_MS && cached.value.jobs?.length) {
+  type Pooled = NormalizedJobRecord & { fetchedAt?: number };
+  const cached = await kvGetShared<{ jobs: Pooled[]; cursor?: number }>(JSEARCH_CACHE_KEY).catch(() => null);
+  if (cached && Date.now() - new Date(cached.updatedAt).getTime() < JSEARCH_DAY_MS && cached.value.jobs?.length) {
     return {
       jobs: cached.value.jobs,
       health: {
@@ -1129,8 +1144,10 @@ export async function fetchJSearchJobs(
     : { 'X-RapidAPI-Key': apiKey, 'X-RapidAPI-Host': apiHost };
   let rateLimited = false;
   let lastError = '';
+  const cursor = (cached?.value.cursor ?? 0) % JSEARCH_SEARCHES.length;
+  const todays = Array.from({ length: Math.min(JSEARCH_PER_DAY, JSEARCH_SEARCHES.length) }, (_, i) => JSEARCH_SEARCHES[(cursor + i) % JSEARCH_SEARCHES.length]);
   const settled = await Promise.allSettled(
-    JSEARCH_SEARCHES.map(async (s) => {
+    todays.map(async (s) => {
       const params = new URLSearchParams({ query: s.query, page: '1', num_pages: '1', country: s.country, language: 'en', date_posted: 'month' });
       if (s.types) params.set('employment_types', s.types);
       const endpoint = openWeb ? `https://${apiHost}/v1/search?${params}` : `https://${apiHost}/search-v2?${params}`;
@@ -1145,17 +1162,24 @@ export async function fetchJSearchJobs(
       return (Array.isArray(list) ? list : []) as Record<string, unknown>[];
     })
   );
+  const now = Date.now();
   const seen = new Set<string>();
-  const jobs = settled
+  const fresh: Pooled[] = settled
     .flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
     .map((item, idx) => mapJSearchItem(item, idx))
     .filter((j) => {
       if (!j.title || !j.company || seen.has(j.id)) return false;
       seen.add(j.id);
       return !isJobExpiredOrMalformed(j);
-    });
+    })
+    .map((j) => ({ ...j, fetchedAt: now }));
+  // Keep earlier days' results for two weeks, unless the listing has expired.
+  const kept = (cached?.value.jobs ?? []).filter(
+    (j) => !seen.has(j.id) && now - (j.fetchedAt ?? 0) < JSEARCH_KEEP_MS && !isJobExpiredOrMalformed(j)
+  );
+  const jobs = [...fresh, ...kept];
 
-  if (jobs.length) kvSetShared(JSEARCH_CACHE_KEY, { jobs });
+  if (fresh.length || !rateLimited) kvSetShared(JSEARCH_CACHE_KEY, { jobs, cursor: cursor + todays.length });
   return {
     jobs,
     health: {

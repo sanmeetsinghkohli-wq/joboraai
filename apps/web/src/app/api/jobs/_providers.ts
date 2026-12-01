@@ -499,7 +499,7 @@ export async function fetchRemotiveJobs(
       })
       .filter((j: NormalizedJobRecord, i: number, all: NormalizedJobRecord[]) => !isJobExpiredOrMalformed(j) && all.findIndex((x) => x.id === j.id) === i);
 
-    if (jobs.length) kvSetShared('shared:adzuna-interns', { jobs });
+    if (jobs.length) kvSetShared('shared:adzuna-v2', { jobs });
     return {
       jobs,
       health: {
@@ -603,7 +603,7 @@ export async function fetchArbeitnowJobs(fetchImpl: typeof fetch = fetch): Promi
       })
       .filter((j: NormalizedJobRecord, i: number, all: NormalizedJobRecord[]) => !isJobExpiredOrMalformed(j) && all.findIndex((x) => x.id === j.id) === i);
 
-    if (jobs.length) kvSetShared('shared:adzuna-interns', { jobs });
+    if (jobs.length) kvSetShared('shared:adzuna-v2', { jobs });
     return {
       jobs,
       health: {
@@ -887,7 +887,7 @@ export async function fetchJobicyJobs(
       })
       .filter((j: NormalizedJobRecord, i: number, all: NormalizedJobRecord[]) => !isJobExpiredOrMalformed(j) && all.findIndex((x) => x.id === j.id) === i);
 
-    if (jobs.length) kvSetShared('shared:adzuna-interns', { jobs });
+    if (jobs.length) kvSetShared('shared:adzuna-v2', { jobs });
     return {
       jobs,
       health: {
@@ -1002,7 +1002,7 @@ export async function fetchHimalayasJobs(fetchImpl: typeof fetch = fetch): Promi
       })
       .filter((j: NormalizedJobRecord, i: number, all: NormalizedJobRecord[]) => !isJobExpiredOrMalformed(j) && all.findIndex((x) => x.id === j.id) === i);
 
-    if (jobs.length) kvSetShared('shared:adzuna-interns', { jobs });
+    if (jobs.length) kvSetShared('shared:adzuna-v2', { jobs });
     return {
       jobs,
       health: {
@@ -1047,6 +1047,12 @@ const JSEARCH_PLACES: Array<{ place: string; country: string }> = [
 const JSEARCH_SEARCHES: Array<{ query: string; country: string; types?: string }> = [
   { query: 'internship in Dubai', country: 'ae', types: 'INTERN' },
   { query: 'internship in Bengaluru', country: 'in', types: 'INTERN' },
+  { query: 'marketing jobs in Dubai', country: 'ae', types: 'FULLTIME' },
+  { query: 'finance jobs in Dubai', country: 'ae', types: 'FULLTIME' },
+  { query: 'accounting jobs in Dubai', country: 'ae', types: 'FULLTIME' },
+  { query: 'IT jobs in Dubai', country: 'ae', types: 'FULLTIME' },
+  { query: 'AI engineer jobs in Dubai', country: 'ae', types: 'FULLTIME' },
+  { query: 'cybersecurity jobs in Dubai', country: 'ae', types: 'FULLTIME' },
   ...JSEARCH_FIELDS.flatMap((field) =>
     JSEARCH_PLACES.map((p) => ({ query: `${field} internship in ${p.place}`, country: p.country, types: 'INTERN' }))
   ),
@@ -1207,6 +1213,8 @@ export async function fetchJSearchJobs(
  * Note: Adzuna does NOT natively support UAE/GCC country codes in its API taxonomy.
  * Requires server-side ADZUNA_APP_ID and ADZUNA_APP_KEY.
  */
+const ADZUNA_FIELDS = ['marketing', 'finance', 'accountant', 'IT support', 'software developer', 'machine learning', 'AI engineer', 'cyber security'];
+
 export async function fetchAdzunaJobs(
   query: string,
   countryCode = 'in',
@@ -1243,7 +1251,7 @@ export async function fetchAdzunaJobs(
 
   // Internships in every field across India: ADZUNA_PAGES pages of 50, shared
   // for 24 hours (the free plan allows 250 requests a day).
-  const cached = await kvGetShared<{ jobs: NormalizedJobRecord[] }>('shared:adzuna-interns').catch(() => null);
+  const cached = await kvGetShared<{ jobs: NormalizedJobRecord[] }>('shared:adzuna-v2').catch(() => null);
   if (cached && Date.now() - new Date(cached.updatedAt).getTime() < 20 * 60 * 60 * 1000 && cached.value.jobs?.length) {
     return {
       jobs: cached.value.jobs,
@@ -1253,12 +1261,12 @@ export async function fetchAdzunaJobs(
   void query;
   const pages = Math.max(1, Math.min(20, Number(process.env.ADZUNA_PAGES) || 10));
   try {
-    const fetchPage = async (page: number) => {
+    const fetchPage = async (page: number, what: { what_or?: string; what?: string }) => {
       const params = new URLSearchParams({
         app_id: appId,
         app_key: appKey,
         results_per_page: '50',
-        what_or: 'intern internship trainee apprentice',
+        ...what,
         max_days_old: '30',
         sort_by: 'date',
       });
@@ -1271,7 +1279,12 @@ export async function fetchAdzunaJobs(
       const body = await res.json();
       return { status: 200, results: (Array.isArray(body?.results) ? body.results : []) as Record<string, unknown>[] };
     };
-    const pageResults = await Promise.all(Array.from({ length: pages }, (_, i) => fetchPage(i + 1).catch(() => ({ status: 0, results: [] }))));
+    // Internships first, then full-time roles in the fields students ask for most.
+    const tasks: Array<[number, { what_or?: string; what?: string }]> = [
+      ...Array.from({ length: pages }, (_, i): [number, { what_or: string }] => [i + 1, { what_or: 'intern internship trainee apprentice' }]),
+      ...ADZUNA_FIELDS.flatMap((what) => Array.from({ length: 3 }, (_, i): [number, { what: string }] => [i + 1, { what }])),
+    ];
+    const pageResults = await Promise.all(tasks.map(([page, what]) => fetchPage(page, what).catch(() => ({ status: 0, results: [] }))));
     const res = { status: pageResults.some((r) => r.status === 200) ? 200 : pageResults[0]?.status ?? 0, ok: pageResults.some((r) => r.status === 200) };
     const latencyMs = Date.now() - start;
 
@@ -1337,7 +1350,7 @@ export async function fetchAdzunaJobs(
       })
       .filter((j: NormalizedJobRecord, i: number, all: NormalizedJobRecord[]) => !isJobExpiredOrMalformed(j) && all.findIndex((x) => x.id === j.id) === i);
 
-    if (jobs.length) kvSetShared('shared:adzuna-interns', { jobs });
+    if (jobs.length) kvSetShared('shared:adzuna-v2', { jobs });
     return {
       jobs,
       health: {

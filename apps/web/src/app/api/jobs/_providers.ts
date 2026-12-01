@@ -1035,14 +1035,16 @@ const JSEARCH_SEARCHES: Array<{ query: string; country: string; types?: string }
   { query: 'internship in Bengaluru', country: 'in', types: 'INTERN' },
   { query: 'internship in Mumbai OR Delhi OR Hyderabad OR Pune', country: 'in', types: 'INTERN' },
 ];
-const JSEARCH_CACHE_KEY = 'shared:jsearch';
+const JSEARCH_CACHE_KEY = 'shared:jsearch:v2';
 const JSEARCH_CACHE_MS = 24 * 60 * 60 * 1000;
 
 function mapJSearchItem(item: Record<string, unknown>, idx: number): NormalizedJobRecord {
   const title = String(item.job_title || '').trim();
   const company = String(item.employer_name || '').trim();
   const city = String(item.job_city || '');
-  const country = String(item.job_country || '');
+  const COUNTRY_NAMES: Record<string, string> = { AE: 'United Arab Emirates', IN: 'India', SA: 'Saudi Arabia', QA: 'Qatar' };
+  const rawCountry = String(item.job_country || '');
+  const country = COUNTRY_NAMES[rawCountry.toUpperCase()] || rawCountry;
   const isRemote = Boolean(item.job_is_remote);
   const workMode: 'Remote' | 'Hybrid' | 'On-site' = isRemote ? 'Remote' : 'On-site';
   const locMeta = normalizeLocationAndRegion([city, country].filter(Boolean).join(', '), title, workMode);

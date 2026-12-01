@@ -43,7 +43,7 @@ interface NavItem {
   also?: string[];
 }
 
-const NAV: Array<{ title?: string; items: NavItem[] }> = [
+const NAV: Array<{ title?: string; collapsible?: boolean; items: NavItem[] }> = [
   {
     items: [
       { href: '/dashboard', label: 'Home', icon: LayoutDashboard },
@@ -55,7 +55,6 @@ const NAV: Array<{ title?: string; items: NavItem[] }> = [
     items: [
       { href: '/jobs', label: 'Jobs', icon: Search, also: ['/saved-jobs'] },
       { href: '/applications', label: 'Applications', icon: Send },
-      { href: '/outbox', label: 'Outbox', icon: Inbox, also: ['/email-composer'] },
     ],
   },
   {
@@ -75,10 +74,17 @@ const NAV: Array<{ title?: string; items: NavItem[] }> = [
     items: [
       { href: '/interview', label: 'Interview practice', icon: Mic },
       { href: '/career-growth', label: 'Learning roadmap', icon: TrendingUp, also: ['/career-insights'] },
-      { href: '/analytics', label: 'Analytics', icon: BarChart3 },
+      { href: '/ai-copilot', label: 'Copilot', icon: Sparkles },
+    ],
+  },
+  {
+    title: 'More',
+    collapsible: true,
+    items: [
       { href: '/gcc-guide', label: 'GCC guide', icon: Globe2 },
       { href: '/linkedin', label: 'LinkedIn', icon: IdCard },
-      { href: '/ai-copilot', label: 'Copilot', icon: Sparkles },
+      { href: '/analytics', label: 'Analytics', icon: BarChart3 },
+      { href: '/outbox', label: 'Outbox', icon: Inbox, also: ['/email-composer'] },
     ],
   },
 ];
@@ -89,16 +95,30 @@ function isActive(pathname: string, item: NavItem) {
 
 function NavList({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {
   const t = useT();
+  const moreActive = NAV.some((g) => g.collapsible && g.items.some((item) => isActive(pathname, item)));
+  const [moreOpen, setMoreOpen] = useState(moreActive);
   return (
     <nav aria-label="Main" className="flex flex-col gap-5">
       {NAV.map((group, i) => (
         <div key={group.title || i}>
-          {group.title && (
-            <p className="mb-1.5 px-3 text-xs font-semibold uppercase tracking-[0.08em] text-ink-subtle">
+          {group.title && group.collapsible ? (
+            <button
+              type="button"
+              onClick={() => setMoreOpen((o) => !o)}
+              aria-expanded={moreOpen || moreActive}
+              className="mb-1.5 flex w-full items-center justify-between px-3 text-xs font-semibold uppercase tracking-[0.08em] text-ink-subtle hover:text-plum"
+            >
               {t(group.title)}
-            </p>
+              <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', (moreOpen || moreActive) && 'rotate-180')} aria-hidden="true" />
+            </button>
+          ) : (
+            group.title && (
+              <p className="mb-1.5 px-3 text-xs font-semibold uppercase tracking-[0.08em] text-ink-subtle">
+                {t(group.title)}
+              </p>
+            )
           )}
-          <ul className="flex flex-col gap-0.5">
+          <ul className={cn('flex flex-col gap-0.5', group.collapsible && !(moreOpen || moreActive) && 'hidden')}>
             {group.items.map((item) => {
               const active = isActive(pathname, item);
               const Icon = item.icon;
@@ -130,9 +150,10 @@ function NavList({ pathname, onNavigate }: { pathname: string; onNavigate?: () =
 
 function ProfileProgress({ onNavigate }: { onNavigate?: () => void }) {
   const { profile } = useAppData();
+  const pathname = usePathname();
   const { checks: steps, next } = profileStrength(profile);
   const done = steps.filter((s) => s.done).length;
-  if (done === steps.length) return null;
+  if (done === steps.length || pathname === '/dashboard') return null;
 
   return (
     <Link
@@ -156,7 +177,7 @@ function ProfileProgress({ onNavigate }: { onNavigate?: () => void }) {
       >
         <div className="h-full rounded-full bg-coral transition-all" style={{ width: `${(done / steps.length) * 100}%` }} />
       </div>
-      {next && <p className="mt-2 text-xs text-ink-muted">Next: add your {next.label.toLowerCase()}</p>}
+      {next && <p className="mt-2 text-xs text-ink-muted">Next: add {/^at least/i.test(next.label) ? '' : 'your '}{next.label.toLowerCase()}</p>}
     </Link>
   );
 }

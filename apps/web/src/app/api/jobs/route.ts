@@ -17,6 +17,7 @@ import {
   sanitizeExternalUrl,
 } from './_providers';
 import { fetchEmployerBoardJobs } from './_employerBoards';
+import { fetchLinkedInInternships } from './_linkedinJobs';
 import { kvGetShared, kvSetShared } from '@/lib/db/kv';
 import { matchesLocationFilter, matchesQuery } from '@/lib/jobMatch';
 import { inferEmploymentType } from './_providers';
@@ -123,6 +124,7 @@ async function GET_handler(req: NextRequest) {
     jsearchRes,
     adzunaRes,
     employerRes,
+    linkedinRes,
   ] = await Promise.all([
     fetchGreenhouseGccJobs(),
     fetchRemotiveJobs(query),
@@ -132,6 +134,7 @@ async function GET_handler(req: NextRequest) {
     fetchJSearchJobs(query, locationFilter),
     fetchAdzunaJobs(query),
     fetchEmployerBoardJobs(),
+    fetchLinkedInInternships(),
   ]);
 
   const providerDetails: ProviderHealthDetail[] = [
@@ -143,6 +146,7 @@ async function GET_handler(req: NextRequest) {
     jsearchRes.health,
     adzunaRes.health,
     employerRes.health,
+    linkedinRes.health,
   ];
 
   // Backward-compatible providerStatus dictionary
@@ -162,6 +166,7 @@ async function GET_handler(req: NextRequest) {
     ...greenhouseRes.jobs,
     ...employerRes.jobs,
     ...jsearchRes.jobs,
+    ...linkedinRes.jobs,
     ...remotiveRes.jobs,
     ...arbeitnowRes.jobs,
     ...jobicyRes.jobs,

@@ -1129,9 +1129,9 @@ export async function fetchJSearchJobs(
   let lastError = '';
   const settled = await Promise.allSettled(
     JSEARCH_SEARCHES.map(async (s) => {
-      const params = new URLSearchParams({ query: s.query, page: '1', num_pages: '1', country: s.country, date_posted: 'month' });
+      const params = new URLSearchParams({ query: s.query, page: '1', num_pages: '1', country: s.country, language: 'en', date_posted: 'month' });
       if (s.types) params.set('employment_types', s.types);
-      const endpoint = openWeb ? `https://${apiHost}/v1/search?${params}` : `https://${apiHost}/search?${params}`;
+      const endpoint = openWeb ? `https://${apiHost}/v1/search?${params}` : `https://${apiHost}/search-v2?${params}`;
       const res = await fetchWithTimeout(endpoint, { timeoutMs: 12000, headers }, fetchImpl);
       if (res.status === 429) rateLimited = true;
       if (!res.ok) {
@@ -1139,7 +1139,8 @@ export async function fetchJSearchJobs(
         return [];
       }
       const payload = await res.json();
-      return (Array.isArray(payload?.data) ? payload.data : []) as Record<string, unknown>[];
+      const list = Array.isArray(payload?.data) ? payload.data : payload?.data?.jobs;
+      return (Array.isArray(list) ? list : []) as Record<string, unknown>[];
     })
   );
   const seen = new Set<string>();
